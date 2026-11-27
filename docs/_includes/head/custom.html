@@ -40,6 +40,44 @@
       text-align: left;
     }
   }
+
+  /* gallery: a responsive grid of looping clips with captions */
+  .nga2-gallery {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 1.5em;
+    margin: 1em 0 2em;
+  }
+  .nga2-gallery figure {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .nga2-gallery video {
+    width: 100%;
+    aspect-ratio: 16 / 10;
+    object-fit: contain;
+    background: #000;
+    border-radius: 4px;
+  }
+  .nga2-gallery figcaption {
+    font-size: 0.75em;
+    margin-top: 0.5em;
+  }
+
+  /* home page: capability list in two columns on wide screens */
+  .nga2-caps ul {
+    columns: 2;
+    column-gap: 2.5em;
+  }
+  .nga2-caps li {
+    break-inside: avoid;
+  }
+  @media (max-width: 600px) {
+    .nga2-caps ul {
+      columns: 1;
+    }
+  }
 </style>
 
 <script>

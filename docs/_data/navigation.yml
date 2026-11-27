@@ -7,6 +7,8 @@ main:
     url: /gallery/
   - title: "About"
     url: /about/
+  - title: "GitHub"
+    url: https://github.com/desjardi/NGA2
 
 tutorials:
   - title: "Overview"
