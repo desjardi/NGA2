@@ -1,0 +1,47 @@
+cff-version: 1.2.0
+message: "If you use NGA2 in your work, please cite it as below."
+type: software
+title: "NGA2"
+abstract: >-
+  NGA2 is an object-oriented, MPI-parallel Fortran library of finite-volume and
+  finite-difference solvers for turbulent single-phase and multiphase flows:
+  incompressible, variable-density and compressible Navier-Stokes, geometric
+  volume-of-fluid two-phase flows, Lagrangian particles, immersed boundaries,
+  peridynamics, large-eddy simulation models, and adaptive mesh refinement.
+  It ships with more than one hundred example cases.
+authors:
+  - family-names: Desjardins
+    given-names: Olivier
+    orcid: "https://orcid.org/0000-0001-6477-6658"
+    affiliation: "Sibley School of Mechanical and Aerospace Engineering, Cornell University"
+repository-code: "https://github.com/desjardi/NGA2"
+url: "https://desjardi.github.io/NGA2"
+license: MIT
+keywords:
+  - computational fluid dynamics
+  - multiphase flow
+  - turbulence
+  - volume of fluid
+  - large-eddy simulation
+  - Lagrangian particle tracking
+  - high-performance computing
+  - Fortran
+references:
+  - type: article
+    title: "High order conservative finite difference scheme for variable density low Mach number turbulent flows"
+    authors:
+      - family-names: Desjardins
+        given-names: Olivier
+      - family-names: Blanquart
+        given-names: Guillaume
+      - family-names: Balarac
+        given-names: Guillaume
+      - family-names: Pitsch
+        given-names: Heinz
+    journal: "Journal of Computational Physics"
+    volume: 227
+    issue: 15
+    start: 7125
+    end: 7159
+    year: 2008
+    doi: "10.1016/j.jcp.2008.03.027"
