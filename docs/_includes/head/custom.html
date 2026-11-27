@@ -44,7 +44,7 @@
   /* gallery: a responsive grid of looping clips with captions */
   .nga2-gallery {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
     gap: 1.5em;
     margin: 1em 0 2em;
   }
@@ -52,6 +52,7 @@
     margin: 0;
     display: flex;
     flex-direction: column;
+    justify-content: flex-start;  /* the theme spreads figure contents apart; keep captions under their clips */
   }
   .nga2-gallery video {
     width: 100%;
@@ -61,6 +62,7 @@
     border-radius: 4px;
   }
   .nga2-gallery figcaption {
+    font-family: inherit;  /* the theme's captions are serif; match the page text */
     font-size: 0.75em;
     margin-top: 0.5em;
   }

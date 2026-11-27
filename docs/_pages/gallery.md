@@ -2,6 +2,7 @@
 title: "Gallery"
 permalink: /gallery/
 layout: single
+classes: wide
 ---
 
 A few simulations from the [Computational ThermoFluids Lab](https://www.multiphasecfd.com), with the NGA2 examples closest to each.
@@ -18,7 +19,7 @@ A few simulations from the [Computational ThermoFluids Lab](https://www.multipha
     <figcaption>Air-blast atomization: liquid leaving the central nozzle is torn into droplets by the surrounding high-speed gas. Related example: <a href="https://github.com/desjardi/NGA2/tree/main/examples/airblast"><code>examples/airblast</code></a></figcaption>
   </figure>
   <figure>
-    <video src="https://www.multiphasecfd.com/media/research/airblast-validation.mp4" poster="https://www.multiphasecfd.com/media/research/airblast-validation.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Air-blast atomizer in experiment and simulation"></video>
+    <video style="background:#fff" src="https://www.multiphasecfd.com/media/research/airblast-validation.mp4" poster="https://www.multiphasecfd.com/media/research/airblast-validation.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Air-blast atomizer in experiment and simulation"></video>
     <figcaption>The air-blast atomizer in a high-speed backlit experiment (left) and in simulation (right). Related example: <a href="https://github.com/desjardi/NGA2/tree/main/examples/airblast"><code>examples/airblast</code></a></figcaption>
   </figure>
   <figure>
