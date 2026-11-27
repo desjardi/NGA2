@@ -6,53 +6,18 @@ sidebar:
   nav: "tutorials"
 ---
 
-This page is the tutorial hub for NGA2, starting from “it builds” and moving toward more realistic workflows.
+These pages take you from a fresh machine to running and modifying an NGA2 simulation.
 
-Use the sidebar to navigate through the sequence, or start here:
+1. [Installing dependencies]({{ '/tutorials/install-deps/' | relative_url }}): compilers, MPI and the libraries each kind of case needs.
+2. [Installing NGA2]({{ '/tutorials/install-nga2/' | relative_url }}): get the code, learn how examples are built, and check that one compiles.
+3. [A first run]({{ '/tutorials/first-run/' | relative_url }}): run a shock hitting a cylinder and look at the results in ParaView.
+4. [A second run]({{ '/tutorials/second-run/' | relative_url }}): change the shock strength, the viscosity, the geometry or the resolution, and compare.
 
-- [Installing dependencies]({{ '/tutorials/install-deps/' | relative_url }})
-- [Installing NGA2]({{ '/tutorials/install-nga2/' | relative_url }})
-- [A first run]({{ '/tutorials/first-run/' | relative_url }})
-- [A second run]({{ '/tutorials/second-run/' | relative_url }})
+The first run needs only compilers and MPI, so you can start before installing everything.
 
-## Before you start
+## Beyond the tutorials
 
-- Follow the installation steps:
-  - [Installing dependencies]({{ '/tutorials/install-deps/' | relative_url }})
-  - [Installing NGA2]({{ '/tutorials/install-nga2/' | relative_url }})
-- Pick one example case from the repository’s `examples/` directory.
-
-## Tutorials
-
-### Tutorial 1 — Build and run an example
-
-Goal: compile NGA2 and run a small included example end-to-end.
-
-What you should learn:
-
-- Where example inputs live
-- How to launch a run (MPI vs. serial)
-- Where outputs/restarts go
-
-### Tutorial 2 — Change one physical parameter
-
-Goal: modify a single parameter in an example input deck and confirm the run changes in an expected way.
-
-What you should learn:
-
-- How to identify key runtime parameters
-- How to compare two runs (plots, norms, logs)
-
-### Tutorial 3 — Change resolution and check cost/accuracy
-
-Goal: run the same setup at two resolutions and compare runtime and solution differences.
-
-What you should learn:
-
-- How to change resolution safely
-- What to watch for in performance scaling and stability
-
-## Next
+Every simulation in NGA2 is an example: the `examples/` directory holds more than a hundred cases, from turbulence and atomization to shocks, particle-laden flows and fluid–structure interaction. To set up a new flow, copy the closest one and adapt it. [AGENTS.md](https://github.com/desjardi/NGA2/blob/main/AGENTS.md) indexes the examples by physics and explains how a case is put together.
 
 - Browse results and media: [Gallery]({{ '/gallery/' | relative_url }})
-- Background, people/funding, related repos: [About]({{ '/about/' | relative_url }})
+- Background, people and funding: [About]({{ '/about/' | relative_url }})
