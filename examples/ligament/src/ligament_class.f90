@@ -14,6 +14,9 @@ module ligament_class
    use monitor_class,     only: monitor
    use timer_class,       only: timer
    use pardata_class,     only: pardata
+   use cclabel_class,     only: cclabel
+   use fmm_class,         only: fmm
+   use irl_fortran_interface
    implicit none
    private
    
@@ -31,6 +34,13 @@ module ligament_class
       type(hypre_str)   :: ps    !< Structured Hypre linear solver for pressure
       !type(ddadi)       :: vs    !< DDADI solver for velocity
       type(timetracker) :: time  !< Time info
+      type(cclabel)     :: ccl   !< CCLabel for local Weber number calculation
+
+      !> FMM Method
+      type(fmm)         :: fmm   !< Fast marching method for distance field
+      real(WP), dimension(:,:,:), allocatable :: G  !< FMM distance
+      real(WP) :: fmm_ndx=4 !< Number of grid cells to extend distance field
+
       
       !> Ensight postprocessing
       type(surfmesh) :: smesh    !< Surface mesh for interface
@@ -49,6 +59,11 @@ module ligament_class
       type(iterator) :: vof_removal_layer  !< Edge of domain where we actively remove VOF
       real(WP) :: vof_removed              !< Integral of VOF removed
       integer  :: nlayer=4                 !< Size of buffer layer for VOF removal
+
+      !> Weber number calculation parameters
+      real(WP) :: dth = 0.1_WP !< Distance threshold for Weber number calculation
+      real(WP), dimension(:), allocatable :: weber !< Weber number for each structure
+      type(monitor) :: weberfile !< Weber number monitor file
       
       !> Timing info
       type(monitor) :: timefile !< Timing monitoring
@@ -71,12 +86,10 @@ module ligament_class
    
 contains
    
-   
    !> Initialization of ligament simulation
    subroutine init(this)
       implicit none
       class(ligament), intent(inout) :: this
-      
       
       ! Create the ligament mesh
       create_config: block
@@ -108,6 +121,7 @@ contains
          call param_read('Partition',partition,short='p')
          ! Create partitioned grid without walls
          this%cfg=config(grp=group,decomp=partition,grid=grid)
+
       end block create_config
       
       
@@ -131,9 +145,9 @@ contains
          allocate(this%Ui  (this%cfg%imino_:this%cfg%imaxo_,this%cfg%jmino_:this%cfg%jmaxo_,this%cfg%kmino_:this%cfg%kmaxo_))
          allocate(this%Vi  (this%cfg%imino_:this%cfg%imaxo_,this%cfg%jmino_:this%cfg%jmaxo_,this%cfg%kmino_:this%cfg%kmaxo_))
          allocate(this%Wi  (this%cfg%imino_:this%cfg%imaxo_,this%cfg%jmino_:this%cfg%jmaxo_,this%cfg%kmino_:this%cfg%kmaxo_))
+         allocate(this%G   (this%cfg%imino_:this%cfg%imaxo_,this%cfg%jmino_:this%cfg%jmaxo_,this%cfg%kmino_:this%cfg%kmaxo_))
       end block allocate_work_arrays
-      
-      
+            
       ! Initialize our VOF solver and field
       create_and_initialize_vof: block
          use vfs_class, only: remap,VFlo,VFhi,plicnet,r2pnet
@@ -246,7 +260,18 @@ contains
          ! Compute cell-centered velocity
          call this%fs%interp_vel(this%Ui,this%Vi,this%Wi)
       end block create_flow_solver
-      
+
+      ! Create CCL
+      create_ccl: block
+         ! Initialize CCL
+         call this%ccl%initialize(pg=this%cfg%pgrid,name='ccl')
+      end block create_ccl
+
+      ! Create FMM 
+      create_fmm: block 
+         ! Initialize FMM
+         call this%fmm%initialize(pg=this%cfg,name='fmm')
+      end block create_fmm
       
       ! Handle restart/saves here
       handle_restart: block
@@ -389,6 +414,7 @@ contains
          call this%ens_out%add_scalar('curvature',this%vf%curv)
          call this%ens_out%add_scalar('pressure',this%fs%P)
          call this%ens_out%add_surface('plic',this%smesh)
+         call this%ens_out%add_scalar('fmm_G',this%G)
          ! Output to ensight
          if (this%ens_evt%occurs()) call this%ens_out%write_data(this%time%t)
       end block create_ensight
@@ -450,7 +476,6 @@ contains
          call this%timefile%add_column(this%tvel%time  ,trim(this%tvel%name))
          call this%timefile%add_column(this%tpres%time ,trim(this%tpres%name))
       end block create_timing
-      
       
    contains
       
@@ -537,15 +562,15 @@ contains
       this%fs%Vold=this%fs%V
       this%fs%Wold=this%fs%W
       
-      ! Prepare old staggered density (at n)
+      ! Prepare old sflaggered density (at n)
       call this%fs%get_olddensity(vf=this%vf)
-      
+
       ! VOF solver step
       call this%tvof%start() ! Start VOF timer
       call this%vf%advance(dt=this%time%dt,U=this%fs%U,V=this%fs%V,W=this%fs%W)
       call this%tvof%stop() ! Stop VOF timer
       
-      ! Prepare new staggered viscosity (at n+1)
+      ! Prepare new sflaggered viscosity (at n+1)
       call this%fs%get_viscosity(vf=this%vf,strat=arithmetic_visc)
       
       ! Perform sub-iterations
@@ -558,10 +583,10 @@ contains
          this%fs%U=0.5_WP*(this%fs%U+this%fs%Uold)
          this%fs%V=0.5_WP*(this%fs%V+this%fs%Vold)
          this%fs%W=0.5_WP*(this%fs%W+this%fs%Wold)
-         
+
          ! Preliminary mass and momentum transport step at the interface
          call this%fs%prepare_advection_upwind(dt=this%time%dt)
-         
+
          ! Explicit calculation of drho*u/dt from NS
          call this%fs%get_dmomdt(this%resU,this%resV,this%resW)
          
@@ -572,7 +597,7 @@ contains
          
          ! Form implicit residuals
          call this%fs%solve_implicit(this%time%dt,this%resU,this%resV,this%resW)
-         
+
          ! Apply these residuals
          this%fs%U=2.0_WP*this%fs%U-this%fs%Uold+this%resU
          this%fs%V=2.0_WP*this%fs%V-this%fs%Vold+this%resV
@@ -599,9 +624,9 @@ contains
          ! Correct velocity
          call this%fs%get_pgrad(this%fs%psolv%sol,this%resU,this%resV,this%resW)
          this%fs%P=this%fs%P+this%fs%psolv%sol
-         this%fs%U=this%fs%U-this%time%dt*this%resU/this%fs%rho_U
-         this%fs%V=this%fs%V-this%time%dt*this%resV/this%fs%rho_V
-         this%fs%W=this%fs%W-this%time%dt*this%resW/this%fs%rho_W
+         this%fs%U=this%fs%U-this%time%dt*this%resU/max(epsilon(0.0_WP),this%fs%rho_U)
+         this%fs%V=this%fs%V-this%time%dt*this%resV/max(epsilon(0.0_WP),this%fs%rho_V)
+         this%fs%W=this%fs%W-this%time%dt*this%resW/max(epsilon(0.0_WP),this%fs%rho_W)
          
          ! Apply boundary conditions
          call this%fs%apply_bcond(this%time%t,this%time%dt)
@@ -634,6 +659,294 @@ contains
          call MPI_ALLREDUCE(MPI_IN_PLACE,this%vof_removed,1,MPI_REAL_WP,MPI_SUM,this%cfg%comm,ierr)
          call this%vf%clean_irl_and_band()
       end block remove_vof
+
+      ! Compute Local Weber number
+      weber_number: block 
+         use mpi_f08,   only: MPI_ALLREDUCE,MPI_SUM,MPI_MAX,MPI_IN_PLACE
+         use parallel,  only: MPI_REAL_WP
+         use mathtools, only: pi
+         real(WP), dimension(:)    , allocatable :: dvol
+         real(WP), dimension(:,:)  , allocatable :: dpos
+         real(WP), dimension(:,:)  , allocatable :: dvel
+         real(WP), dimension(:,:,:), allocatable :: dmoi
+         real(WP), dimension(:)    , allocatable :: drem
+         real(WP), dimension(:,:)  , allocatable :: dgvel
+         real(WP), dimension(:)    , allocatable :: weights
+         integer :: n,m,ierr,i,j,k,nmax
+         real(WP) :: x,y,z,x0,y0,z0,diam,ecc,lmax,lmid,lmin
+         logical :: transfer
+         ! Moment of inertia calculation using lapack
+         real(WP), dimension(:), allocatable, save :: work !< Saved!
+         integer, save :: lwork                            !< Saved!
+         real(WP), dimension(1) :: lwork_query
+         real(WP), dimension(3) :: d
+         real(WP), dimension(3,3) :: A
+         integer :: info
+         
+         ! Query optimal work array size
+         if (.not.allocated(work)) then
+            call dsyev('V','U',3,A,3,d,lwork_query,-1,info)
+            lwork=int(lwork_query(1)); allocate(work(lwork))
+         end if
+         
+          ! Start by performing a CCL
+         call this%ccl%build(make_label,same_label)
+
+         ! Allocate droplet stats arrays
+         allocate(dvol(1:this%ccl%nstruct        )); dvol=0.0_WP
+         allocate(dpos(1:this%ccl%nstruct,1:3    )); dpos=0.0_WP
+         allocate(dvel(1:this%ccl%nstruct,1:3    )); dvel=0.0_WP
+         allocate(dmoi(1:this%ccl%nstruct,1:3,1:3)); dmoi=0.0_WP
+         allocate(drem(1:this%ccl%nstruct        )); drem=0.0_WP
+         allocate(dgvel(1:this%ccl%nstruct,1:3   )); dgvel=0.0_WP
+         allocate(weights(1:this%ccl%nstruct     )); weights=0.0_WP
+
+         if (allocated(this%weber)) deallocate(this%weber)
+         allocate(this%weber(1:this%ccl%nstruct))
+      
+         ! First pass to accumulate volume, position, and velocity
+         do n=1,this%ccl%nstruct
+            ! Loop over cells in structure
+            do m=1,this%ccl%struct(n)%n_
+               ! Get cell indices
+               i=this%ccl%struct(n)%map(1,m)
+               j=this%ccl%struct(n)%map(2,m)
+               k=this%ccl%struct(n)%map(3,m)
+               ! Get cell position, accounting for periodicity
+               x=this%vf%cfg%xm(i)-this%ccl%struct(n)%per(1)*this%vf%cfg%xL
+               y=this%vf%cfg%ym(j)-this%ccl%struct(n)%per(2)*this%vf%cfg%yL
+               z=this%vf%cfg%zm(k)-this%ccl%struct(n)%per(3)*this%vf%cfg%zL
+               ! Accumulate volume, position, and velocity
+               dvol(n  )=dvol(n  )+this%cfg%vol(i,j,k)*this%vf%VF(i,j,k)
+               dpos(n,:)=dpos(n,:)+this%cfg%vol(i,j,k)*this%vf%VF(i,j,k)*[x,y,z]
+               dvel(n,:)=dvel(n,:)+this%cfg%vol(i,j,k)*this%vf%VF(i,j,k)*[this%Ui(i,j,k),this%Vi(i,j,k),this%Wi(i,j,k)]
+               ! Check if drop touches auto-transfer layer
+               if (i.ge.this%vf%cfg%imax-this%nlayer.or.&
+               &   j.le.this%vf%cfg%jmin+this%nlayer.or.&
+               &   j.ge.this%vf%cfg%jmax-this%nlayer.or.&
+               &   k.le.this%vf%cfg%kmin+this%nlayer.or.&
+               &   k.ge.this%vf%cfg%kmax-this%nlayer) drem(n)=1.0_WP
+            end do
+         end do
+         call MPI_ALLREDUCE(MPI_IN_PLACE,dvol,1*this%ccl%nstruct,MPI_REAL_WP,MPI_SUM,this%vf%cfg%comm,ierr)
+         call MPI_ALLREDUCE(MPI_IN_PLACE,dpos,3*this%ccl%nstruct,MPI_REAL_WP,MPI_SUM,this%vf%cfg%comm,ierr)
+         call MPI_ALLREDUCE(MPI_IN_PLACE,dvel,3*this%ccl%nstruct,MPI_REAL_WP,MPI_SUM,this%vf%cfg%comm,ierr)
+         call MPI_ALLREDUCE(MPI_IN_PLACE,drem,1*this%ccl%nstruct,MPI_REAL_WP,MPI_MAX,this%vf%cfg%comm,ierr)
+
+         ! Second pass to accumulate moment of inertia
+         do n=1,this%ccl%nstruct
+            ! Get drop barycenter
+            x0=dpos(n,1)/dvol(n)
+            y0=dpos(n,2)/dvol(n)
+            z0=dpos(n,3)/dvol(n)
+            ! Loop over cells in structure
+            do m=1,this%ccl%struct(n)%n_
+               ! Get cell indices
+               i=this%ccl%struct(n)%map(1,m)
+               j=this%ccl%struct(n)%map(2,m)
+               k=this%ccl%struct(n)%map(3,m)
+               ! Get cell position relative to drop barycenter, accounting for periodicity
+               x=this%vf%cfg%xm(i)-this%ccl%struct(n)%per(1)*this%vf%cfg%xL-x0
+               y=this%vf%cfg%ym(j)-this%ccl%struct(n)%per(2)*this%vf%cfg%yL-y0
+               z=this%vf%cfg%zm(k)-this%ccl%struct(n)%per(3)*this%vf%cfg%zL-z0
+               ! Accumulate moment of inertia
+               dmoi(n,1,1)=dmoi(n,1,1)+this%cfg%vol(i,j,k)*this%vf%VF(i,j,k)*(y**2+z**2)
+               dmoi(n,2,2)=dmoi(n,2,2)+this%cfg%vol(i,j,k)*this%vf%VF(i,j,k)*(z**2+x**2)
+               dmoi(n,3,3)=dmoi(n,3,3)+this%cfg%vol(i,j,k)*this%vf%VF(i,j,k)*(x**2+y**2)
+               dmoi(n,1,2)=dmoi(n,1,2)-this%cfg%vol(i,j,k)*this%vf%VF(i,j,k)*(x*y)
+               dmoi(n,1,3)=dmoi(n,1,3)-this%cfg%vol(i,j,k)*this%vf%VF(i,j,k)*(x*z)
+               dmoi(n,2,3)=dmoi(n,2,3)-this%cfg%vol(i,j,k)*this%vf%VF(i,j,k)*(y*z)
+            end do
+         end do
+         call MPI_ALLREDUCE(MPI_IN_PLACE,dmoi,9*this%ccl%nstruct,MPI_REAL_WP,MPI_SUM,this%vf%cfg%comm,ierr)
+         
+         ! Third pass to generate normalized drop stats
+         do n=1,this%ccl%nstruct
+            ! Get drop barycenter, accounting for periodicity
+            dpos(n,:)=dpos(n,:)/dvol(n)
+            if (this%vf%cfg%xper.and.dpos(n,1).lt.this%vf%cfg%x(this%vf%cfg%imin)) dpos(n,1)=dpos(n,1)+this%vf%cfg%xL
+            if (this%vf%cfg%yper.and.dpos(n,2).lt.this%vf%cfg%y(this%vf%cfg%jmin)) dpos(n,2)=dpos(n,2)+this%vf%cfg%yL
+            if (this%vf%cfg%zper.and.dpos(n,3).lt.this%vf%cfg%z(this%vf%cfg%kmin)) dpos(n,3)=dpos(n,3)+this%vf%cfg%zL
+            ! Get drop velocity
+            dvel(n,:)=dvel(n,:)/dvol(n)
+         end do
+         
+         ! Compute signed distance function to gas-liquid interface 
+         fmm_build: block 
+            integer :: i,j,k
+            real(WP) :: Gmax
+            integer :: ni
+            real(WP), dimension(3) :: pos,nearest_pt
+            ! Compute maximum distance to extend G 
+            call this%cfg%maximum(this%cfg%meshsize,Gmax); Gmax = Gmax * this%fmm_ndx
+            do k=this%cfg%kmino_,this%cfg%kmaxo_
+               do j=this%cfg%jmino_,this%cfg%jmaxo_
+                  do i=this%cfg%imino_,this%cfg%imaxo_
+                     if (this%vf%VF(i,j,k).le.this%vf%VFmin) then
+                        ! Gas
+                        this%G(i,j,k) = -Gmax
+                     elseif (this%vf%VF(i,j,k).ge.this%vf%VFmax) then
+                        ! Liquid
+                        this%G(i,j,k) = +Gmax
+                     else
+                        ! PLIC
+                        pos=[this%cfg%xm(i),this%cfg%ym(j),this%cfg%zm(k)]
+                        this%G(i,j,k)=huge(1.0_WP)
+                        ! Compute distance
+                        do ni=1,getNumberOfPlanes(this%vf%liquid_gas_interface(i,j,k))
+                           if (getNumberOfVertices(this%vf%interface_polygon(ni,i,j,k)).ne.0) then
+                              nearest_pt=calculateNearestPtOnSurface(this%vf%interface_polygon(ni,i,j,k),pos)
+                              nearest_pt=pos-nearest_pt
+                             this%G(i,j,k)=min(this%G(i,j,k),dot_product(nearest_pt,nearest_pt))
+                           end if
+                        end do
+                        this%G(i,j,k)=sqrt(this%G(i,j,k))
+                        ! Check if inside or outside
+                        if (.not.isPtInt(pos,this%vf%liquid_gas_interface(i,j,k))) this%G(i,j,k) = -this%G(i,j,k)
+                     end if
+                  end do
+               end do
+            end do
+            call this%fmm%build(this%G,Gmax,this%cfg%VF)
+         end block fmm_build
+
+         ! Compute average gas velocity around each structure
+         avg_gas_velocity: block
+            integer :: n,m,i,j,k,ii,jj,kk,d
+            logical, dimension(:,:,:), allocatable :: cell_tag
+            allocate(cell_tag(this%cfg%imino_:this%cfg%imaxo_,this%cfg%jmino_:this%cfg%jmaxo_,this%cfg%kmino_:this%cfg%kmaxo_))
+            do n=1,this%ccl%nstruct
+               cell_tag(:,:,:) = .false.
+               ! Loop over cells in structure
+               do m=1,this%ccl%struct(n)%n_ 
+                  ! Get cell indices
+                  i=this%ccl%struct(n)%map(1,m)
+                  j=this%ccl%struct(n)%map(2,m)
+                  k=this%ccl%struct(n)%map(3,m)
+                  ! Looping over surrounding cells
+                  do ii = i-2,i+2
+                     do jj = j-2,j+2
+                        do kk = k-2,k+2
+                           ! Ensure not double counting cells
+                           if (cell_tag(ii,jj,kk)) cycle
+                           ! Sum velocity*Gas_vol and Gas_vol
+                           if ((this%vf%VF(ii,jj,kk)).le.0.5_WP) then
+                              dgvel(n,1) = dgvel(n,1) + sum(this%fs%itpu_x(:,i,j,k)*this%fs%U(i:i+1,j,k))*this%cfg%vol(ii,jj,kk)*(1.0_WP-this%vf%VF(ii,jj,kk))
+                              dgvel(n,2) = dgvel(n,2) + sum(this%fs%itpv_y(:,i,j,k)*this%fs%V(i,j:j+1,k))*this%cfg%vol(ii,jj,kk)*(1.0_WP-this%vf%VF(ii,jj,kk))
+                              dgvel(n,3) = dgvel(n,3) + sum(this%fs%itpw_z(:,i,j,k)*this%fs%W(i,j,k:k+1))*this%cfg%vol(ii,jj,kk)*(1.0_WP-this%vf%VF(ii,jj,kk))
+                              weights(n) = weights(n) +                                                   this%cfg%vol(ii,jj,kk)*(1.0_WP-this%vf%VF(ii,jj,kk))
+                           end if
+                           cell_tag(ii,jj,kk) = .true.
+                        end do
+                     end do
+                  end do
+               end do
+            end do
+            call MPI_ALLREDUCE(MPI_IN_PLACE,dgvel,3*this%ccl%nstruct,MPI_REAL_WP,MPI_SUM,this%vf%cfg%comm,ierr)
+            call MPI_ALLREDUCE(MPI_IN_PLACE,weights,this%ccl%nstruct,MPI_REAL_WP,MPI_SUM,this%vf%cfg%comm,ierr)
+            ! Normalize by volume
+            do d=1,3
+               dgvel(:,d) = dgvel(:,d) / weights(:)
+            end do
+         end block avg_gas_velocity
+
+         ! Compute velocity from upstream sampling location
+         upstream_velocity: block
+            integer :: d
+            real(WP) :: Vmag,Deq,dist
+            real(WP), dimension(3) :: dir,sloc
+            real(WP) :: W_location,W_structure
+            do n=1,this%ccl%nstruct
+               ! Compute velocity magnitude
+               Vmag = sqrt((dgvel(n,1))**2.0_WP + (dgvel(n,2))**2.0_WP + (dgvel(n,3))**2.0_WP)
+            
+               ! Direction is unit vector in negative average velocity direction
+               dir(:) = dgvel(n,:) / Vmag
+               
+               ! Calculating equivalent diameter of structure
+               Deq = ((dvol(n) * 6.0_WP)/Pi)**(1.0_WP/3.0_WP)
+
+               ! Calculating sampling location based on centroid of structure and direction
+               sloc(:) = dpos(n,:) - Deq * dir(:)
+
+               ! Reset averages and weight for this structure
+               dgvel(n,:)   = 0.0_WP
+               weights(n) = 0.0_WP
+
+               ! Compute gas velocity at sampling location with 
+               ! Gaussian weighting and distance from structure weighting 
+               do i = this%vf%cfg%imin_,this%vf%cfg%imax_ 
+                  do j = this%vf%cfg%jmin_,this%vf%cfg%jmax_
+                     do k = this%vf%cfg%kmin_,this%vf%cfg%kmax_ 
+                        ! Ignore cells with mostly liquid 
+                        if (this%vf%VF(i,j,k).gt.0.5_WP) cycle 
+                        
+                        !Calculate weights for this cell
+                        dist = sqrt((sloc(1)-this%cfg%xm(i))**2 + (sloc(2)-this%cfg%ym(j))**2 + (sloc(3)-this%cfg%zm(k))**2)
+                        W_location  = exp(-(dist**2/(0.5_WP*Deq**2))) ! Gaussian weight from sampling location
+                        W_structure = min(1.0_WP,abs(this%G(i,j,k))/this%dth) ! Weight based on distance to structures
+                        ! Compute average velocity
+                        dgvel(n,1) = dgvel(n,1) + sum(this%fs%itpu_x(:,i,j,k)*this%fs%U(i:i+1,j,k)) * W_location * W_structure
+                        dgvel(n,2) = dgvel(n,2) + sum(this%fs%itpv_y(:,i,j,k)*this%fs%V(i,j:j+1,k)) * W_location * W_structure
+                        dgvel(n,3) = dgvel(n,3) + sum(this%fs%itpw_z(:,i,j,k)*this%fs%W(i,j,k:k+1)) * W_location * W_structure
+                        weights(n) = weights(n) +                                                     W_location * W_structure
+                     end do 
+                  end do
+               end do
+            end do
+            call MPI_ALLREDUCE(MPI_IN_PLACE,dgvel,3*this%ccl%nstruct,MPI_REAL_WP,MPI_SUM,this%vf%cfg%comm,ierr)
+            call MPI_ALLREDUCE(MPI_IN_PLACE,weights,this%ccl%nstruct,MPI_REAL_WP,MPI_SUM,this%vf%cfg%comm,ierr)
+            ! Calculate weighted velocities
+            do d=1,3
+               dgvel(:,d) = dgvel(:,d) / weights(:)
+            end do
+         end block upstream_velocity
+
+         compute_weber: block 
+            real(WP) :: slip_vel, Deq
+            do n=1,this%ccl%nstruct
+               slip_vel = sqrt((dgvel(n,1)-dvel(n,1))**2.0_WP + (dgvel(n,2)-dvel(n,2))**2.0_WP + (dgvel(n,3)-dvel(n,3))**2.0_WP)
+               Deq = ((dvol(n) * 6.0_WP)/Pi)**(1.0_WP/3.0_WP)
+               this%weber(n) = this%fs%rho_g * slip_vel**2 * Deq / this%fs%sigma
+            end do
+         end block compute_weber
+
+         write_stats: block
+            use monitor_class, only: iformat,rformat
+            use string,    only: str_medium
+            character(len=str_medium) :: filename,struct_name
+            ! Create a file to write Weber numbers
+            write(filename, rformat) this%time%t
+            filename = 'structStats_'//trim(adjustl(filename))
+            this%weberfile=monitor(this%fs%cfg%amRoot,filename)
+            ! Add columns to the file
+            do n=1,this%ccl%nstruct
+               call this%weberfile%add_column(n,'Structure ID')
+               call this%weberfile%add_column(this%weber(n),'Weber Number')
+               call this%weberfile%add_column(dvol(n),'Drop Volume')  
+               call this%weberfile%add_column(dpos(n,1),'X Drop Pos')
+               call this%weberfile%add_column(dpos(n,2),'Y Drop Pos')
+               call this%weberfile%add_column(dpos(n,3),'Z Drop Pos')
+               call this%weberfile%add_column(dvel(n,1),'X Drop Vel')
+               call this%weberfile%add_column(dvel(n,2),'Y Drop Vel') 
+               call this%weberfile%add_column(dvel(n,3),'Z Drop Vel')
+               call this%weberfile%add_column(dgvel(n,1),'X Gas Vel')
+               call this%weberfile%add_column(dgvel(n,2),'Y Gas Vel')
+               call this%weberfile%add_column(dgvel(n,3),'Z Gas Vel')
+               call this%weberfile%add_column(dmoi(n,1,1),'Ixx')
+               call this%weberfile%add_column(dmoi(n,2,2),'Iyy')
+               call this%weberfile%add_column(dmoi(n,3,3),'Izz')
+               call this%weberfile%add_column(dmoi(n,1,2),'Ixy')
+               call this%weberfile%add_column(dmoi(n,1,3),'Ixz')
+               call this%weberfile%add_column(dmoi(n,2,3),'Iyz')
+               ! Write the data for this structure
+               call this%weberfile%write()
+            end do
+            ! Close file
+            call this%weberfile%close()
+         end block write_stats
+         
+      end block weber_number
       
       ! Output to ensight
       if (this%ens_evt%occurs()) then
@@ -730,6 +1043,25 @@ contains
             deallocate(P11,P12,P13,P14,P21,P22,P23,P24)
          end block save_restart
       end if
+
+   contains
+      !> Function that identifies cells that need a label
+      logical function make_label(i,j,k)
+         implicit none
+         integer, intent(in) :: i,j,k
+         if (this%vf%VF(i,j,k).gt.0.0_WP) then
+            make_label=.true.
+         else
+            make_label=.false.
+         end if
+      end function make_label
+
+      !> Function that identifies if cell pairs have same label
+      logical function same_label(i1,j1,k1,i2,j2,k2)
+         implicit none
+         integer, intent(in) :: i1,j1,k1,i2,j2,k2
+         same_label=.true.
+      end function same_label
       
    end subroutine step
    
